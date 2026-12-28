@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>3.0.4</Version>
+    <Version>3.1.0</Version>
     <FileVersion>$(Version)</FileVersion>
     <AssemblyName>SpaceWeatherAndAtmosphericOrbitalDecay</AssemblyName>
     <RootNamespace>SpaceWeatherAndAtmosphericOrbitalDecay</RootNamespace>

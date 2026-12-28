@@ -1,0 +1,28 @@
+// SWAOD copies this template to Settings.cfg if that file is missing.
+// Edit Settings.cfg while KSP is closed. Remove the leading // from the
+// settings you want to override. You can also use your old ORBITAL_DECAY file.
+// Existing saves retain their own values. Use a decimal point for fractions.
+ORBITAL_DECAY
+{
+    // Kerbalism solar storms
+    // stormDecayRate = 1.5e-7              // 0 to 5e-6
+    // stormDistanceScaling = true
+
+    // Natural atmospheric drag
+    // naturalDecayEnabled = true
+    // naturalDecayMultiplier = 1.0          // 0 to 10
+    // naturalDecayAltitudeCutoff = 10.0     // 1 to 50 times atmosphere depth
+
+    // Exosphere density fit and orbital sampling
+    // exosphereFitStart = 0.80              // 0.50 to 0.95
+    // exosphereFitEnd = 0.90                // 0.50 to 0.99
+    // exosphereScaleHeightMin = 0.03        // 0.01 to 1
+    // exosphereScaleHeightMax = 0.30        // 0.01 to 1
+    // exosphereFitSamples = 8               // 2 to 32
+    // orbitAverageSamples = 24              // 4 to 64
+
+    // Warnings and re-entry
+    // warningEnabled = true
+    // warningThreshold = 0.2                // 0 to 2
+    // reentryDestroySeconds = 60            // 1 to 600 seconds
+}

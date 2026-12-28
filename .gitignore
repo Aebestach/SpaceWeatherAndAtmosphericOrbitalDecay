@@ -362,3 +362,8 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Local new-game defaults. Ship only the example.
+/GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/[Ss]ettings.cfg
+/GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/[Ss]ettings.cfg.bak
+/GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/[Ss]ettings.cfg.tmp

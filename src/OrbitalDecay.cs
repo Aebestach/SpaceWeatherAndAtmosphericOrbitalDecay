@@ -85,15 +85,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
         private const float VESSEL_ENTRY_SPACING = 4f;
 
         // Caching for Performance
-        private Dictionary<Guid, double> cachedDecayTimesPe = new Dictionary<Guid, double>();
-        private Dictionary<Guid, float> lastDecayCalcTimePe = new Dictionary<Guid, float>();
-        private Dictionary<Guid, double> cachedDecayTimesAp = new Dictionary<Guid, double>();
-        private Dictionary<Guid, float> lastDecayCalcTimeAp = new Dictionary<Guid, float>();
-        private const float CACHE_INTERVAL = 1.0f;
         private List<Vessel> cachedVesselOrder = new List<Vessel>();
-        private int cachedValidVesselCount = 0;
-        private int cachedVesselSignature = 0;
-        private Guid cachedActiveVesselId = Guid.Empty;
         private List<VesselDisplayState> cachedVisibleVessels = new List<VesselDisplayState>();
         private bool uiCacheDirty = true;
         private float uiLastRefreshTime = -1f;
@@ -101,10 +93,33 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
         void Start()
         {
-            SwaodParameters.Instance?.ApplyAutoUiScale();
             if (TryGetUniversalTime(out double startUt))
                 lastUT = startUt;
             KerbalismIntegration.Initialize();
+            GameEvents.OnDifficultySettingsDismiss.Add(OnDifficultySettingsDismiss);
+            GameEvents.OnGameSettingsApplied.Add(SyncSettingsFromParameters);
+            GameEvents.onVesselLoaded.Add(FlushBackgroundDecay);
+            GameEvents.onVesselDestroy.Add(ForgetVessel);
+            GameEvents.onGamePause.Add(FlushBackgroundDecay);
+            GameEvents.onGameAboutToQuicksave.Add(FlushBackgroundDecay);
+            GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
+            SyncSettingsFromParameters();
+        }
+
+        void OnDestroy()
+        {
+            GameEvents.OnDifficultySettingsDismiss.Remove(OnDifficultySettingsDismiss);
+            GameEvents.OnGameSettingsApplied.Remove(SyncSettingsFromParameters);
+            GameEvents.onVesselLoaded.Remove(FlushBackgroundDecay);
+            GameEvents.onVesselDestroy.Remove(ForgetVessel);
+            GameEvents.onGamePause.Remove(FlushBackgroundDecay);
+            GameEvents.onGameAboutToQuicksave.Remove(FlushBackgroundDecay);
+            GameEvents.onGameSceneLoadRequested.Remove(OnSceneLoadRequested);
+        }
+
+        private void OnDifficultySettingsDismiss(DifficultyOptionsMenu menu, bool committed)
+        {
+            // KSP also replaces Game.Parameters when restoring the backup on Cancel.
             SyncSettingsFromParameters();
         }
 
@@ -113,6 +128,13 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             SwaodGameplayParameters parameters = SwaodGameplayParameters.Instance;
             if (parameters == null)
                 return;
+
+            FlushBackgroundDecay();
+            SwaodParameters general = SwaodParameters.Instance;
+            general?.ApplyAutoUiScale();
+            confirmSaveDefaults = false;
+            if (general?.debugMode != true)
+                debugForceStorm = false;
 
             parameters.ApplyTo(
                 ref stormDecayRate,
@@ -130,7 +152,10 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 ref warningThreshold,
                 ref reentryDestroySeconds);
 
-            Debug.Log($"[KerbalismOrbitalDecay] Settings Loaded: StormRate={stormDecayRate}, NatEnabled={naturalDecayEnabled}, Warn={warningEnabled}");
+            InvalidateDecayPredictions();
+            Debug.Log($"[KerbalismOrbitalDecay] Settings Loaded: StormRate={stormDecayRate}, " +
+                $"NatEnabled={naturalDecayEnabled}, Multiplier={naturalDecayMultiplier}, " +
+                $"AltitudeCutoff={naturalDecayAltitudeCutoff}, Warn={warningEnabled}");
         }
 
         void Update()
@@ -156,36 +181,36 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (parameters != null && parameters.IsHotkeyPressed())
             {
                 showGui = !showGui;
+                confirmSaveDefaults = false;
                 uiCacheDirty = true;
                 uiLastRefreshTime = -1f;
             }
 
             if (!TryGetUniversalTime(out double currentUT))
                 return;
-            if (lastUT <= 0d)
-            {
-                lastUT = currentUT;
-                return;
-            }
-            double dt = currentUT - lastUT;
+            double dt = lastUT > 0d ? currentUT - lastUT : 0d;
             lastUT = currentUT;
 
-            // If time is paused or moving backwards, do nothing
-            if (dt <= 0) return;
+            // Settings may change while the game is paused. Refresh the UI without advancing orbits.
+            if (dt <= 0)
+            {
+                if (dt < 0)
+                {
+                    vesselSamples.Clear();
+                    pendingDestroyTimers.Clear();
+                    pendingDestroyNextMessageTimes.Clear();
+                    InvalidateDecayPredictions();
+                }
+                if (showGui)
+                    RefreshUiCache(false);
+                return;
+            }
 
             // Iterate over all vessels in the game
+            bool forceStorm = debugForceStorm && parameters?.debugMode == true;
             for (int i = FlightGlobals.Vessels.Count - 1; i >= 0; i--)
             {
-                Vessel v = FlightGlobals.Vessels[i];
-                if (!IsValidVessel(v)) continue;
-
-                bool stormActive = KerbalismIntegration.IsStormInProgress(v) ||
-                    (SwaodParameters.IsDebugModeEnabled && debugForceStorm);
-                if ((naturalDecayEnabled || stormActive) && !vesselDecayDisabled.Contains(v.id))
-                {
-                    ApplyNaturalDecay(v, dt, currentUT, stormActive);
-                }
-                
+                UpdateVesselDecay(FlightGlobals.Vessels[i], dt, currentUT, forceStorm);
             }
 
             if (showGui)
@@ -269,9 +294,18 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return meters.ToString("F1") + " m";
         }
 
+        private static bool CanDestroyLoadedVessel(Vessel v)
+        {
+            return v != null && v.loaded && v.state != Vessel.State.DEAD &&
+                   !v.LandedOrSplashed && v.situation != Vessel.Situations.PRELAUNCH &&
+                   v.vesselType != VesselType.Debris && v.mainBody.atmosphere &&
+                   v.altitude < v.mainBody.atmosphereDepth;
+        }
+
         private void DestroyLoadedVessel(Vessel v)
         {
-            if (v == null || !v.loaded) return;
+            // The vessel may have left the atmosphere since the UI was cached.
+            if (!CanDestroyLoadedVessel(v)) return;
             List<Part> parts = v.Parts;
             if (parts == null || parts.Count == 0)
             {

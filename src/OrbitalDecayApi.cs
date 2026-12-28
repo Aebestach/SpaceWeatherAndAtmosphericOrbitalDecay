@@ -212,12 +212,29 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             ApiSettings cfg = GetSettings();
             CelestialBody body = vessel.mainBody;
             Orbit orbit = vessel.orbit;
-            double periapsisAlt = Math.Max(orbit.PeA, 0.0);
             double maxAlt = body.atmosphere ? body.atmosphereDepth * cfg.NaturalDecayAltitudeCutoff : 0.0;
 
-            if (!body.atmosphere || periapsisAlt > maxAlt)
+            if (!AtmosphericDecayModel.CanAverageOrbit(vessel) || orbit.PeA > maxAlt)
             {
                 result.Reason = "Outside atmospheric decay range";
+                return result;
+            }
+
+            AtmosphericDecayModel.DecaySettings decaySettings = GetDecaySettings(cfg);
+            double stormRate = 0.0;
+            if (cfg.StormDecayRate != 0.0 && KerbalismIntegration.IsStormInProgress(vessel))
+            {
+                stormRate = cfg.StormDecayRate;
+                if (cfg.StormDistanceScaling)
+                {
+                    double dist = Math.Max(GetDistanceToSun(vessel), 1000.0);
+                    stormRate *= Math.Pow(AU / dist, 2.0);
+                }
+            }
+
+            if (decaySettings.NaturalDecayMultiplier <= 0.0 && stormRate == 0.0)
+            {
+                result.Reason = "No active decay";
                 return result;
             }
 
@@ -225,25 +242,9 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (mass <= 0.001)
                 mass = 0.1;
 
-            AtmosphericDecayModel.DecaySettings decaySettings = GetDecaySettings(cfg);
-            double multiplier = cfg.NaturalDecayEnabled ? Math.Max(cfg.NaturalDecayMultiplier, 0.0) : 0.0;
-            bool stormEstimate = false;
-            if (KerbalismIntegration.IsStormInProgress(vessel))
-            {
-                double stormMultiplier = GetStormDragMultiplier(vessel, cfg, decaySettings, mass);
-                multiplier += stormMultiplier;
-                stormEstimate = stormMultiplier > 0.0;
-            }
-
-            if (multiplier <= 0.0)
-            {
-                result.Reason = "No active decay";
-                return result;
-            }
-
-            decaySettings.NaturalDecayMultiplier = multiplier;
             AtmosphericDecayModel.NaturalDecayRates combinedRates =
-                AtmosphericDecayModel.EstimateNaturalDecayRates(body, orbit, mass, decaySettings);
+                AtmosphericDecayModel.EstimateDecayRates(
+                    body, orbit.semiMajorAxis, orbit.eccentricity, mass, decaySettings, stormRate, out double stormMultiplier);
             double usefulDecayRate = GetUsefulDecayRate(combinedRates);
             if (usefulDecayRate <= 1e-12)
             {
@@ -252,7 +253,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             }
 
             result.Available = true;
-            result.IsStormEstimate = stormEstimate;
+            result.IsStormEstimate = stormMultiplier > 0.0;
             result.DecayRate = usefulDecayRate;
             result.DaDt = combinedRates.DaDt;
             result.DeDt = combinedRates.DeDt;
@@ -275,9 +276,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (!cfg.NaturalDecayEnabled || !body.atmosphere)
                 return new AtmosphericDecayModel.NaturalDecayRates();
 
-            double periapsisAlt = Math.Max(targetPeriapsis, 0.0);
             double maxAlt = body.atmosphereDepth * cfg.NaturalDecayAltitudeCutoff;
-            if (periapsisAlt > maxAlt)
+            if (targetPeriapsis < body.atmosphereDepth || targetPeriapsis > maxAlt)
                 return new AtmosphericDecayModel.NaturalDecayRates();
 
             double targetApR = body.Radius + targetApoapsis;
@@ -293,39 +293,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 Math.Max(0.0, eccentricity),
                 Math.Max(vesselMass, 0.1),
                 GetDecaySettings(cfg));
-        }
-
-        private static double GetStormDragMultiplier(
-            Vessel vessel,
-            ApiSettings cfg,
-            AtmosphericDecayModel.DecaySettings baseSettings,
-            double mass)
-        {
-            if (vessel?.mainBody == null || !vessel.mainBody.atmosphere)
-                return 0.0;
-
-            AtmosphericDecayModel.DecaySettings unitSettings = baseSettings;
-            unitSettings.NaturalDecayMultiplier = 1.0;
-            AtmosphericDecayModel.NaturalDecayRates unitRates =
-                AtmosphericDecayModel.EstimateNaturalDecayRates(
-                    vessel.mainBody,
-                    vessel.orbit,
-                    mass,
-                    unitSettings);
-
-            double baselineRate = Math.Abs(unitRates.DaDt);
-            if (baselineRate <= 1e-12)
-                return 0.0;
-
-            double distanceFactor = 1.0;
-            if (cfg.StormDistanceScaling)
-            {
-                double dist = Math.Max(GetDistanceToSun(vessel), 1000.0);
-                distanceFactor = Math.Pow(AU / dist, 2.0);
-            }
-
-            double effectiveStormRate = cfg.StormDecayRate * distanceFactor;
-            return Math.Abs(vessel.orbit.semiMajorAxis * effectiveStormRate) / baselineRate;
         }
 
         private static double GetUsefulDecayRate(AtmosphericDecayModel.NaturalDecayRates rates)
@@ -476,7 +443,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
         private static AtmosphericDecayModel.DecaySettings GetDecaySettings(ApiSettings cfg)
         {
             AtmosphericDecayModel.DecaySettings decaySettings = AtmosphericDecayModel.GetDefaultSettings();
-            decaySettings.NaturalDecayMultiplier = cfg.NaturalDecayMultiplier;
+            decaySettings.NaturalDecayMultiplier = cfg.NaturalDecayEnabled ? cfg.NaturalDecayMultiplier : 0.0;
             decaySettings.NaturalDecayAltitudeCutoff = cfg.NaturalDecayAltitudeCutoff;
             decaySettings.ExosphereFitStart = cfg.ExosphereFitStart;
             decaySettings.ExosphereFitEnd = cfg.ExosphereFitEnd;

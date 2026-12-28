@@ -11,15 +11,18 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
     /// </summary>
     public partial class OrbitalDecay
     {
-        private struct VesselDisplayState
+        private bool confirmSaveDefaults;
+
+        private sealed class VesselDisplayState
         {
             public Vessel Vessel;
-            public bool IsStorming;
-            public bool IsForced;
+            public string SortName;
+            public bool InViewport;
             public bool IsNatural;
             public bool StormInRange;
-            public double StormDragMultiplier;
-            public double CurrentStormRate;
+            public PredictionInputs Pending;
+            public PredictionInputs Predicted;
+            public float PredictionDue;
             public string VesselNameRich;
             public string BodyName;
             public string PeAltText;
@@ -81,16 +84,9 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 Debug.Log($"[OrbitalDecay] Alt: {alt/1000:F1}km | P: {p:E2} | Rho: {calcRho:E2} | da/dt: {da_dt:E2} m/s | 10km Drop Time (Instant): {timeStr}");
             }
             
-            double vSq = v.mainBody.gravParameter * (2.0 / (v.altitude + v.mainBody.Radius) - 1.0 / v.orbit.semiMajorAxis);
-            double vel = Math.Sqrt(Math.Max(0, vSq));
-            double area = Math.Pow(v.GetTotalMass(), 0.666) * 4.0;
-            double dens = GetExosphericDensity(v.mainBody, v.altitude);
-            double drag = 0.5 * dens * vSq * 2.0 * area;
-            double natural_da_dt = -(2.0 * v.orbit.semiMajorAxis * v.orbit.semiMajorAxis * vel * drag) / (v.mainBody.gravParameter * v.GetTotalMass() * 1000.0);
-            natural_da_dt *= naturalDecayMultiplier;
-            
             double predictedTime = EstimateDecayTime(v, false, 0);
-            Debug.Log($"[OrbitalDecay] FULL PREDICTION from {v.altitude/1000:F1}km: {FormatTime(predictedTime)}");
+            string prediction = double.IsInfinity(predictedTime) ? "N/A" : FormatTime(predictedTime);
+            Debug.Log($"[OrbitalDecay] FULL PREDICTION from {v.altitude/1000:F1}km: {prediction}");
         }
 
         void OnGUI()
@@ -150,6 +146,27 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return UIScale.ClampToGuiScreen(rect);
         }
 
+        private void DrawSaveDefaults(float rowHeight)
+        {
+            if (!confirmSaveDefaults)
+            {
+                confirmSaveDefaults = GUILayout.Button(Localizer.Format("#SWAOD_SaveDefaults"), _cachedButton, GUILayout.Height(rowHeight));
+                return;
+            }
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(Localizer.Format("#SWAOD_ConfirmDefaults"), _cachedButton, GUILayout.Height(rowHeight)))
+            {
+                confirmSaveDefaults = false;
+                bool saved = GameplayDefaults.SaveForNewGames(SwaodGameplayParameters.Instance);
+                string message = saved ? "#SWAOD_DefaultsSaved" : "#SWAOD_DefaultsSaveFailed";
+                ScreenMessages.PostScreenMessage(Localizer.Format(message), 6f, ScreenMessageStyle.UPPER_CENTER);
+            }
+            if (GUILayout.Button(Localizer.Format("#SWAOD_CancelDefaults"), _cachedButton, GUILayout.Height(rowHeight)))
+                confirmSaveDefaults = false;
+            GUILayout.EndHorizontal();
+        }
+
         private void DrawWindow(int windowID)
         {
             GUILayout.BeginVertical();
@@ -204,6 +221,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 if (GUILayout.Button(showSettings ? Localizer.Format("#SWAOD_HideConfig") : Localizer.Format("#SWAOD_ShowConfig"), _cachedButton, GUILayout.Width(showConfigWidth), GUILayout.Height(rowH)))
                 {
                     showSettings = !showSettings;
+                    confirmSaveDefaults = false;
                     if (!showSettings)
                         windowRect.height = 0;
                 }
@@ -212,6 +230,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 if (showSettings)
                 {
                     GUILayout.BeginVertical(_cachedBoxStyle);
+                    DrawSaveDefaults(rowH);
                     if (GUILayout.Button(Localizer.Format("#SWAOD_DumpLogs"), _cachedButton, GUILayout.Height(rowH)))
                         DumpAtmosphereLogs();
 
@@ -250,7 +269,13 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     }
 
                     GUILayout.Space(5);
-                    debugForceStorm = GUILayout.Toggle(debugForceStorm, Localizer.Format("#SWAOD_ForceStorm"), _cachedButton, GUILayout.Height(rowH));
+                    bool forceStorm = GUILayout.Toggle(debugForceStorm, Localizer.Format("#SWAOD_ForceStorm"), _cachedButton, GUILayout.Height(rowH));
+                    if (forceStorm != debugForceStorm)
+                    {
+                        FlushBackgroundDecay();
+                        debugForceStorm = forceStorm;
+                        InvalidateDecayPredictions();
+                    }
                     GUILayout.EndVertical();
                 }
             }
@@ -362,12 +387,20 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     bool newDisabled = GUILayout.Toggle(disabled, Localizer.Format("#SWAOD_DisableDecayToggle"), _cachedButton, GUILayout.Height(rowH));
                     if (newDisabled != disabled)
                     {
+                        FlushBackgroundDecay(v);
                         if (newDisabled) vesselDecayDisabled.Add(v.id);
                         else vesselDecayDisabled.Remove(v.id);
+                        InvalidateDecayPredictions();
                     }
                 }
                 GUILayout.EndHorizontal();
                 GUILayout.EndVertical();
+
+                if (Event.current.type == EventType.Repaint)
+                {
+                    Rect bounds = GUILayoutUtility.GetLastRect();
+                    state.InViewport = bounds.yMax > scrollPosition.y && bounds.yMin < scrollPosition.y + vesselListHeight;
+                }
 
                 if (i < cachedVisibleVessels.Count - 1)
                     GUILayout.Space(VESSEL_ENTRY_SPACING);
@@ -461,13 +494,18 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
         private void RefreshUiCache(bool force)
         {
+            if (!showGui) return;
             float now = Time.realtimeSinceStartup;
-            if (!force && !uiCacheDirty && uiLastRefreshTime >= 0f && now - uiLastRefreshTime < UI_CACHE_INTERVAL) return;
-            uiLastRefreshTime = now;
-            uiCacheDirty = false;
-            UpdateBodyFilterCache();
-            UpdateVesselCache();
-            PopulateVisibleVessels();
+            bool refreshRows = force || uiCacheDirty || uiLastRefreshTime < 0f || now - uiLastRefreshTime >= UI_CACHE_INTERVAL;
+            if (refreshRows)
+            {
+                uiLastRefreshTime = now;
+                uiCacheDirty = false;
+                UpdateBodyFilterCache();
+                UpdateVesselCache();
+                PopulateVisibleVessels(now);
+            }
+            RefreshNextPrediction(now, refreshRows);
         }
 
         /// <summary>
@@ -498,148 +536,111 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             bodyFilterCacheInitialized = true;
         }
 
+        // Reuse the rows while tracking additions, removals, replaced vessels and renames.
+        private Dictionary<Guid, VesselDisplayState> vesselRows = new Dictionary<Guid, VesselDisplayState>();
+        private Dictionary<Guid, VesselDisplayState> nextVesselRows = new Dictionary<Guid, VesselDisplayState>();
+        private Vessel sortedActiveVessel;
+
         private void UpdateVesselCache()
         {
-            int signature = 17;
-            Vessel activeVessel = FlightGlobals.ActiveVessel;
-            Guid activeId = activeVessel != null ? activeVessel.id : Guid.Empty;
-            signature = signature * 31 + activeId.GetHashCode();
-
+            Vessel active = FlightGlobals.ActiveVessel;
+            bool sort = !ReferenceEquals(active, sortedActiveVessel);
             List<Vessel> vessels = FlightGlobals.Vessels;
-            cachedVesselOrder.Clear();
-
             for (int i = 0; i < vessels.Count; i++)
             {
                 Vessel v = vessels[i];
                 if (!IsValidVessel(v)) continue;
-                cachedVesselOrder.Add(v);
-                signature = signature * 31 + v.id.GetHashCode();
-                if (!string.IsNullOrEmpty(v.vesselName))
-                    signature = signature * 31 + v.vesselName.GetHashCode();
+                if (!vesselRows.TryGetValue(v.id, out var row) || !ReferenceEquals(row.Vessel, v) ||
+                    row.SortName != v.vesselName)
+                {
+                    row = new VesselDisplayState { Vessel = v, SortName = v.vesselName, VesselNameRich = $"<b>{v.vesselName}</b>" };
+                    sort = true;
+                }
+                nextVesselRows[v.id] = row;
             }
 
-            int validCount = cachedVesselOrder.Count;
+            sort |= nextVesselRows.Count != vesselRows.Count;
+            var previous = vesselRows;
+            vesselRows = nextVesselRows;
+            nextVesselRows = previous;
+            nextVesselRows.Clear();
+            if (!sort) return;
 
-            cachedVesselOrder.Sort((a, b) =>
-            {
-                bool aIsActive = a.id == cachedActiveVesselId;
-                bool bIsActive = b.id == cachedActiveVesselId;
-                if (aIsActive && !bIsActive) return -1;
-                if (!aIsActive && bIsActive) return 1;
-                return string.Compare(a.vesselName, b.vesselName, StringComparison.OrdinalIgnoreCase);
-            });
-
-            cachedVesselSignature = signature;
-            cachedValidVesselCount = validCount;
-            cachedActiveVesselId = activeId;
+            sortedActiveVessel = active;
+            cachedVesselOrder.Clear();
+            foreach (var row in vesselRows.Values)
+                cachedVesselOrder.Add(row.Vessel);
+            cachedVesselOrder.Sort(CompareVessels);
         }
 
-        private void PopulateVisibleVessels()
+        private int CompareVessels(Vessel a, Vessel b)
+        {
+            if (ReferenceEquals(a, b)) return 0;
+            if (ReferenceEquals(a, sortedActiveVessel)) return -1;
+            if (ReferenceEquals(b, sortedActiveVessel)) return 1;
+            int nameOrder = string.Compare(a.vesselName, b.vesselName, StringComparison.OrdinalIgnoreCase);
+            return nameOrder != 0 ? nameOrder : a.id.CompareTo(b.id);
+        }
+
+        private void PopulateVisibleVessels(float now)
         {
             cachedVisibleVessels.Clear();
             for (int i = 0; i < cachedVesselOrder.Count; i++)
             {
-                Vessel v = cachedVesselOrder[i];
-                if (!TryBuildDisplayState(v, out VesselDisplayState state)) continue;
-                cachedVisibleVessels.Add(state);
+                VesselDisplayState row = vesselRows[cachedVesselOrder[i].id];
+                if (TryBuildDisplayState(row, now))
+                    cachedVisibleVessels.Add(row);
+                else
+                    row.InViewport = false;
             }
         }
 
-        private bool TryBuildDisplayState(Vessel v, out VesselDisplayState state)
+        private bool TryBuildDisplayState(VesselDisplayState state, float now)
         {
-            state = new VesselDisplayState
-            {
-                Vessel = v,
-                IsForced = debugForceStorm
-            };
-
+            Vessel v = state.Vessel;
+            if (v.mainBody == null || v.orbit == null) return false;
             if (currentBodyFilterIndex > 0)
             {
                 int bodyIndex = currentBodyFilterIndex - 1;
                 if (bodyIndex >= bodyFilterBodies.Count || v.mainBody != bodyFilterBodies[bodyIndex]) return false;
             }
 
-            bool stormActive = KerbalismIntegration.IsStormInProgress(v);
-            state.IsStorming = stormActive;
+            bool debris = v.vesselType == VesselType.Debris;
+            if ((currentDebrisFilter == DebrisFilterMode.OnlyDebris && !debris) ||
+                (currentDebrisFilter == DebrisFilterMode.ExcludeDebris && debris)) return false;
+
+            bool canAverage = AtmosphericDecayModel.CanAverageOrbit(v);
+            bool inRange = canAverage && v.orbit.PeA <= v.mainBody.atmosphereDepth * naturalDecayAltitudeCutoff;
+            bool inAtmosphere = v.mainBody.atmosphere && v.altitude < v.mainBody.atmosphereDepth;
+            bool disabled = vesselDecayDisabled.Contains(v.id);
+            bool needsStorm = (!disabled && inRange) || currentFilter == FilterMode.Storm || currentFilter == FilterMode.Stable;
+            bool storm = canAverage && needsStorm && (debugForceStorm || IsStormInProgress(v));
+            if (currentFilter == FilterMode.Storm && !storm) return false;
+
+            state.StormInRange = !disabled && inRange && storm;
             state.IsNatural = false;
-            state.StormInRange = false;
-            state.StormDragMultiplier = 0;
-            state.CurrentStormRate = 0;
+            double stormRate = state.StormInRange ? GetStormRate(v) : 0.0;
+            PredictionInputs inputs = default;
+            if (!disabled && inRange && (naturalDecayEnabled || storm))
+                inputs = GetPredictionInputs(v, storm, stormRate, out state.IsNatural);
 
-            double periapsisAlt = v.orbit.PeA;
-            double mass = v.GetTotalMass();
-            if (mass <= 0.001) mass = 0.1;
-            if (naturalDecayEnabled && v.mainBody.atmosphere && periapsisAlt < v.mainBody.atmosphereDepth * naturalDecayAltitudeCutoff)
-            {
-                AtmosphericDecayModel.NaturalDecayRates naturalRates = AtmosphericDecayModel.EstimateNaturalDecayRates(
-                    v.mainBody, v.orbit, mass, GetDecaySettings());
-                if (Math.Abs(naturalRates.DaDt) > 1e-12 ||
-                    Math.Abs(naturalRates.DeDt) > 1e-12 ||
-                    Math.Abs(naturalRates.PeriapsisDaDt) > 1e-12 ||
-                    Math.Abs(naturalRates.ApoapsisDaDt) > 1e-12)
-                {
-                    state.IsNatural = true;
-                }
-            }
+            if (currentFilter == FilterMode.Stable && ((v.mainBody.atmosphere && !canAverage) || state.IsNatural || storm))
+                return false;
+            if (currentFilter == FilterMode.Natural && !state.IsNatural) return false;
 
-            if (state.IsStorming || state.IsForced)
-            {
-                if (v.mainBody.atmosphere)
-                {
-                    double maxAlt = v.mainBody.atmosphereDepth * naturalDecayAltitudeCutoff;
-                    state.StormInRange = periapsisAlt <= maxAlt;
-                }
-            }
-
-            if (state.StormInRange)
-            {
-                double distanceFactor = 1.0;
-                if (stormDistanceScaling)
-                {
-                    double dist = GetDistanceToSun(v);
-                    dist = Math.Max(dist, 1000.0);
-                    distanceFactor = Math.Pow(AU / dist, 2);
-                }
-                state.CurrentStormRate = stormDecayRate * distanceFactor;
-                state.StormDragMultiplier = GetStormDragMultiplier(
-                    v,
-                    v.orbit.semiMajorAxis,
-                    v.orbit.eccentricity,
-                    mass,
-                    GetDecaySettings(),
-                    true);
-            }
-
-            bool show = false;
-            switch (currentFilter)
-            {
-                case FilterMode.All: show = true; break;
-                case FilterMode.Stable: show = !state.IsNatural && !state.IsStorming && !state.IsForced; break;
-                case FilterMode.Natural: show = state.IsNatural; break;
-                case FilterMode.Storm: show = state.IsStorming || state.IsForced; break;
-            }
-            if (!show) return false;
-
-            bool debrisMatch = true;
-            switch (currentDebrisFilter)
-            {
-                case DebrisFilterMode.All: debrisMatch = true; break;
-                case DebrisFilterMode.OnlyDebris: debrisMatch = v.vesselType == VesselType.Debris; break;
-                case DebrisFilterMode.ExcludeDebris: debrisMatch = v.vesselType != VesselType.Debris; break;
-            }
-            if (!debrisMatch) return false;
-
-            state.VesselNameRich = $"<b>{v.vesselName}</b>";
             state.BodyName = v.mainBody.name;
             state.PeAltText = Localizer.Format("#SWAOD_PeAlt", FormatAltitude(v.orbit.PeA));
             state.ApAltText = Localizer.Format("#SWAOD_ApAlt", FormatAltitude(v.orbit.ApA));
-            state.PeTimeText = Localizer.Format("#SWAOD_DecayTime", GetDecayTimeDisplay(v, false, state.IsStorming, state.IsForced, state.StormDragMultiplier, cachedDecayTimesPe, lastDecayCalcTimePe));
-            state.ApTimeText = Localizer.Format("#SWAOD_DecayTime", GetDecayTimeDisplay(v, true, state.IsStorming, state.IsForced, state.StormDragMultiplier, cachedDecayTimesAp, lastDecayCalcTimeAp));
+            PreparePrediction(state, inputs, inAtmosphere, now);
             state.IncText = Localizer.Format("#SWAOD_Inc", v.orbit.inclination.ToString("F2"));
             state.EccText = Localizer.Format("#SWAOD_Ecc", v.orbit.eccentricity.ToString("F3"));
 
             string statusText;
-            if (vesselDecayDisabled.Contains(v.id))
+            if (inAtmosphere)
+                statusText = Localizer.Format("#SWAOD_ReEntry");
+            else if (v.mainBody.atmosphere && !canAverage)
+                statusText = Localizer.Format("#SWAOD_Status_NoEstimate");
+            else if (disabled)
                 statusText = Localizer.Format("#SWAOD_Status_Stable");
             else if (state.StormInRange && state.IsNatural)
                 statusText = Localizer.Format("#SWAOD_Status_StormPlus");
@@ -650,8 +651,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             else
                 statusText = Localizer.Format("#SWAOD_Status_Stable");
             state.StatusText = statusText;
-            state.StormRateText = state.StormInRange ? Localizer.Format("#SWAOD_StormRate_Debug", state.CurrentStormRate.ToString("E2")) : string.Empty;
-            state.ShowDestroyButton = v.loaded && v.vesselType != VesselType.Debris && v.mainBody.atmosphere && v.orbit.PeA < v.mainBody.atmosphereDepth;
+            state.StormRateText = state.StormInRange ? Localizer.Format("#SWAOD_StormRate_Debug", stormRate.ToString("E2")) : string.Empty;
+            state.ShowDestroyButton = CanDestroyLoadedVessel(v);
 
             return true;
         }

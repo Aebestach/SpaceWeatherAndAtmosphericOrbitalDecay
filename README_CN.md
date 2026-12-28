@@ -79,7 +79,7 @@
     *   `Stable` (稳定)
     *   `Natural` (自然衰减)
     *   `Storm` (风暴衰减)
-*   **配置面板**：点击 `Show Config` 可在游戏内调整UI比例、字体大小，查看Debug信息等。
+*   **配置面板**：开启调试模式后，点击「显示配置」可查看衰减参数、为新存档保存默认值或导出大气诊断日志。
 
 ### 注意事项
 *   UI 中显示的再入时间为估算值，与实际衰减共用同一套阻力模型；高偏心轨道按近/远地点衰减速率逐步积分估算。
@@ -88,6 +88,21 @@
 ## 配置 | Configuration
 
 按存档的选项位于 **难度设置 → 空间天气与大气轨道衰减**（创建或编辑存档时）。鼠标悬停各项可查看说明。
+
+### 在新存档中复用衰减参数
+
+要复用当前生涯的参数，在模组的常规难度设置里启用调试模式，打开 **Alt + Q → 显示配置 → 将当前衰减设置保存为新存档默认值**，再确认「覆盖 Settings.cfg」。SWAOD 会写入 14 项衰减设置，原文件备份为 `Settings.cfg.bak`。KSP 会缓存难度预设，请重启游戏后再创建新存档。
+
+也可以在关闭游戏后编辑 `GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/Settings.cfg`。首次使用时，若文件不存在，SWAOD 会从[示例文件](GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/Settings.cfg.example)复制一份。去掉所需参数前的 `//` 即可，也可以直接放入旧版的 `ORBITAL_DECAY` 配置文件。下面的示例只修改自然衰减倍率。
+
+```cfg
+ORBITAL_DECAY
+{
+    naturalDecayMultiplier = 1.125
+}
+```
+
+每项参数优先使用存档中已有的值，缺失时依次读取 `PluginData`、游戏数据库中的旧版 `ORBITAL_DECAY` 配置和内置默认值。请使用英文小数点，取值范围见示例文件。平时调整滑块只影响当前存档。界面缩放、快捷键和调试选项仍按存档保存。
 
 ## 公共 API | Public API
 

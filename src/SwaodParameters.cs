@@ -55,26 +55,25 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             toolTip = "#LOC_SWAOD_ParamHotkeyShift_tip")]
         public bool hotkeyShift = false;
 
-        private static SwaodParameters instance;
-
-        public static SwaodParameters Instance
-        {
-            get
-            {
-                if (instance == null && HighLogic.CurrentGame != null)
-                    instance = HighLogic.CurrentGame.Parameters.CustomParams<SwaodParameters>();
-                return instance;
-            }
-        }
+        public static SwaodParameters Instance =>
+            HighLogic.CurrentGame?.Parameters?.CustomParams<SwaodParameters>();
 
         internal static bool IsDebugModeEnabled => Instance?.debugMode ?? false;
 
+        private string cachedHotkey;
+        private KeyCode cachedKey;
+
         internal KeyCode ResolveHotkeyKey()
         {
-            if (string.IsNullOrEmpty(hotkeyKey) || string.Equals(hotkeyKey, "None", StringComparison.OrdinalIgnoreCase))
-                return KeyCode.None;
+            if (cachedHotkey == hotkeyKey)
+                return cachedKey;
 
-            return Enum.TryParse(hotkeyKey, true, out KeyCode parsed) ? parsed : KeyCode.Q;
+            cachedHotkey = hotkeyKey;
+            if (string.IsNullOrEmpty(hotkeyKey) || string.Equals(hotkeyKey, "None", StringComparison.OrdinalIgnoreCase))
+                cachedKey = KeyCode.None;
+            else if (!Enum.TryParse(hotkeyKey, true, out cachedKey))
+                cachedKey = KeyCode.Q;
+            return cachedKey;
         }
 
         internal bool IsHotkeyPressed()
@@ -96,7 +95,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             bool hadAutoFlag = node != null && node.HasValue("uiScaleAuto");
             bool hadUiScale = node != null && node.HasValue("uiScalePercent");
             base.OnLoad(node);
-            instance = null;
 
             if (!hadAutoFlag)
             {

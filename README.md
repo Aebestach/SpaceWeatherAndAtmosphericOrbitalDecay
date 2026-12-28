@@ -78,7 +78,7 @@ In the stock game, vessels in a vacuum never experience drag. This mod changes t
     *   `Stable`
     *   `Natural` (Natural Decay)
     *   `Storm` (Storm Decay)
-*   **Config Panel**: Click `Show Config` to adjust UI scale, font size, view debug info, etc. in-game.
+*   **Config Panel**: Enable debug mode and click `Show Config` to inspect decay settings, save defaults for new games, or export atmosphere diagnostics.
 
 ### Important Notes
 *   The re-entry time shown in the UI is an estimate that uses the same drag model as runtime decay. For eccentric orbits, periapsis/apoapsis decay rates are integrated step by step.
@@ -87,6 +87,21 @@ In the stock game, vessels in a vacuum never experience drag. This mod changes t
 ## Configuration
 
 Per-save options are under **Difficulty Settings → Space Weather & Atmospheric Orbital Decay** when creating or editing a game. Hover each option for details.
+
+### Reuse decay settings in new games
+
+To reuse a tuned career, enable **Debug mode** in the mod's general difficulty settings. Open **Alt + Q → Show Config → Save decay settings for new games** and confirm **Replace Settings.cfg**. SWAOD saves the 14 gameplay settings, keeping the previous file as `Settings.cfg.bak`. Restart KSP before creating the next game because KSP caches its presets.
+
+You can also edit `GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/Settings.cfg` with KSP closed. SWAOD copies [the template](GameData/SpaceWeatherAndAtmosphericOrbitalDecay/PluginData/Settings.cfg.example) on first use if the file is missing. Uncomment just the values you want, or copy your old `ORBITAL_DECAY` file there. For example, this sets the multiplier and leaves other values alone.
+
+```cfg
+ORBITAL_DECAY
+{
+    naturalDecayMultiplier = 1.125
+}
+```
+
+Saved values take precedence over `PluginData`, then legacy `ORBITAL_DECAY` settings from the game database, then built-in defaults. Missing fields inherit defaults. Use a decimal point and stay within the ranges in the template. Ordinary slider edits affect only the current save. UI scale, hotkeys and debug options remain per-save.
 
 ## Public API
 
