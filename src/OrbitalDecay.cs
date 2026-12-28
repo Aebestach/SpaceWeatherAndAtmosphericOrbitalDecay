@@ -301,9 +301,18 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return meters.ToString("F1") + " m";
         }
 
+        private static bool CanDestroyLoadedVessel(Vessel v)
+        {
+            return v != null && v.loaded && v.state != Vessel.State.DEAD &&
+                   !v.LandedOrSplashed && v.situation != Vessel.Situations.PRELAUNCH &&
+                   v.vesselType != VesselType.Debris && v.mainBody.atmosphere &&
+                   v.altitude < v.mainBody.atmosphereDepth;
+        }
+
         private void DestroyLoadedVessel(Vessel v)
         {
-            if (v == null || !v.loaded) return;
+            // The vessel may have left the atmosphere since the UI was cached.
+            if (!CanDestroyLoadedVessel(v)) return;
             List<Part> parts = v.Parts;
             if (parts == null || parts.Count == 0)
             {

@@ -92,7 +92,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             natural_da_dt *= naturalDecayMultiplier;
             
             double predictedTime = EstimateDecayTime(v, false, 0);
-            Debug.Log($"[OrbitalDecay] FULL PREDICTION from {v.altitude/1000:F1}km: {FormatTime(predictedTime)}");
+            string prediction = double.IsInfinity(predictedTime) ? "N/A" : FormatTime(predictedTime);
+            Debug.Log($"[OrbitalDecay] FULL PREDICTION from {v.altitude/1000:F1}km: {prediction}");
         }
 
         void OnGUI()
@@ -578,11 +579,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
         private bool TryBuildDisplayState(Vessel v, out VesselDisplayState state)
         {
-            state = new VesselDisplayState
-            {
-                Vessel = v,
-                IsForced = debugForceStorm
-            };
+            state = new VesselDisplayState { Vessel = v };
 
             if (currentBodyFilterIndex > 0)
             {
@@ -590,17 +587,16 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 if (bodyIndex >= bodyFilterBodies.Count || v.mainBody != bodyFilterBodies[bodyIndex]) return false;
             }
 
-            bool stormActive = KerbalismIntegration.IsStormInProgress(v);
-            state.IsStorming = stormActive;
-            state.IsNatural = false;
-            state.StormInRange = false;
-            state.StormDragMultiplier = 0;
-            state.CurrentStormRate = 0;
+            bool canAverage = AtmosphericDecayModel.CanAverageOrbit(v);
+            bool inRange = canAverage && v.orbit.PeA <= v.mainBody.atmosphereDepth * naturalDecayAltitudeCutoff;
+            bool inAtmosphere = v.mainBody.atmosphere && v.altitude < v.mainBody.atmosphereDepth;
+            state.IsStorming = canAverage && KerbalismIntegration.IsStormInProgress(v);
+            state.IsForced = canAverage && debugForceStorm;
+            state.StormInRange = inRange && (state.IsStorming || state.IsForced);
 
-            double periapsisAlt = v.orbit.PeA;
             double mass = v.GetTotalMass();
             if (mass <= 0.001) mass = 0.1;
-            if (naturalDecayEnabled && v.mainBody.atmosphere && periapsisAlt < v.mainBody.atmosphereDepth * naturalDecayAltitudeCutoff)
+            if (naturalDecayEnabled && inRange)
             {
                 AtmosphericDecayModel.NaturalDecayRates naturalRates = AtmosphericDecayModel.EstimateNaturalDecayRates(
                     v.mainBody, v.orbit, mass, GetDecaySettings());
@@ -610,15 +606,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     Math.Abs(naturalRates.ApoapsisDaDt) > 1e-12)
                 {
                     state.IsNatural = true;
-                }
-            }
-
-            if (state.IsStorming || state.IsForced)
-            {
-                if (v.mainBody.atmosphere)
-                {
-                    double maxAlt = v.mainBody.atmosphereDepth * naturalDecayAltitudeCutoff;
-                    state.StormInRange = periapsisAlt <= maxAlt;
                 }
             }
 
@@ -645,7 +632,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             switch (currentFilter)
             {
                 case FilterMode.All: show = true; break;
-                case FilterMode.Stable: show = !state.IsNatural && !state.IsStorming && !state.IsForced; break;
+                case FilterMode.Stable: show = (!v.mainBody.atmosphere || canAverage) && !state.IsNatural && !state.IsStorming && !state.IsForced; break;
                 case FilterMode.Natural: show = state.IsNatural; break;
                 case FilterMode.Storm: show = state.IsStorming || state.IsForced; break;
             }
@@ -664,13 +651,18 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             state.BodyName = v.mainBody.name;
             state.PeAltText = Localizer.Format("#SWAOD_PeAlt", FormatAltitude(v.orbit.PeA));
             state.ApAltText = Localizer.Format("#SWAOD_ApAlt", FormatAltitude(v.orbit.ApA));
-            state.PeTimeText = Localizer.Format("#SWAOD_DecayTime", GetDecayTimeDisplay(v, false, state.IsStorming, state.IsForced, state.StormDragMultiplier, cachedDecayTimesPe, lastDecayCalcTimePe));
-            state.ApTimeText = Localizer.Format("#SWAOD_DecayTime", GetDecayTimeDisplay(v, true, state.IsStorming, state.IsForced, state.StormDragMultiplier, cachedDecayTimesAp, lastDecayCalcTimeAp));
+            bool canDecay = inRange && (naturalDecayEnabled || state.StormInRange);
+            state.PeTimeText = Localizer.Format("#SWAOD_DecayTime", GetDecayTimeDisplay(v, false, canDecay, state.StormDragMultiplier, cachedDecayTimesPe, lastDecayCalcTimePe));
+            state.ApTimeText = Localizer.Format("#SWAOD_DecayTime", GetDecayTimeDisplay(v, true, canDecay, state.StormDragMultiplier, cachedDecayTimesAp, lastDecayCalcTimeAp));
             state.IncText = Localizer.Format("#SWAOD_Inc", v.orbit.inclination.ToString("F2"));
             state.EccText = Localizer.Format("#SWAOD_Ecc", v.orbit.eccentricity.ToString("F3"));
 
             string statusText;
-            if (vesselDecayDisabled.Contains(v.id))
+            if (inAtmosphere)
+                statusText = Localizer.Format("#SWAOD_ReEntry");
+            else if (v.mainBody.atmosphere && !canAverage)
+                statusText = Localizer.Format("#SWAOD_Status_NoEstimate");
+            else if (vesselDecayDisabled.Contains(v.id))
                 statusText = Localizer.Format("#SWAOD_Status_Stable");
             else if (state.StormInRange && state.IsNatural)
                 statusText = Localizer.Format("#SWAOD_Status_StormPlus");
@@ -682,7 +674,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 statusText = Localizer.Format("#SWAOD_Status_Stable");
             state.StatusText = statusText;
             state.StormRateText = state.StormInRange ? Localizer.Format("#SWAOD_StormRate_Debug", state.CurrentStormRate.ToString("E2")) : string.Empty;
-            state.ShowDestroyButton = v.loaded && v.vesselType != VesselType.Debris && v.mainBody.atmosphere && v.orbit.PeA < v.mainBody.atmosphereDepth;
+            state.ShowDestroyButton = CanDestroyLoadedVessel(v);
 
             return true;
         }

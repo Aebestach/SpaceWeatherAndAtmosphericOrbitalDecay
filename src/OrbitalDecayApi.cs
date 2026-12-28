@@ -212,10 +212,9 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             ApiSettings cfg = GetSettings();
             CelestialBody body = vessel.mainBody;
             Orbit orbit = vessel.orbit;
-            double periapsisAlt = Math.Max(orbit.PeA, 0.0);
             double maxAlt = body.atmosphere ? body.atmosphereDepth * cfg.NaturalDecayAltitudeCutoff : 0.0;
 
-            if (!body.atmosphere || periapsisAlt > maxAlt)
+            if (!AtmosphericDecayModel.CanAverageOrbit(vessel) || orbit.PeA > maxAlt)
             {
                 result.Reason = "Outside atmospheric decay range";
                 return result;
@@ -275,9 +274,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (!cfg.NaturalDecayEnabled || !body.atmosphere)
                 return new AtmosphericDecayModel.NaturalDecayRates();
 
-            double periapsisAlt = Math.Max(targetPeriapsis, 0.0);
             double maxAlt = body.atmosphereDepth * cfg.NaturalDecayAltitudeCutoff;
-            if (periapsisAlt > maxAlt)
+            if (targetPeriapsis < body.atmosphereDepth || targetPeriapsis > maxAlt)
                 return new AtmosphericDecayModel.NaturalDecayRates();
 
             double targetApR = body.Radius + targetApoapsis;

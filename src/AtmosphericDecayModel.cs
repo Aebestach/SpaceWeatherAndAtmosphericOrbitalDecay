@@ -25,6 +25,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
         {
             public double SemiMajorAxis;
             public double Eccentricity;
+            public double PeriapsisRadius => SemiMajorAxis * (1.0 - Eccentricity);
         }
 
         internal struct NaturalDecayRates
@@ -117,6 +118,38 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return profile.ReferenceDensity * Math.Exp(exponent);
         }
 
+        // A distant apoapsis is fine. Only average a complete orbit if its next
+        // periapsis stays above the atmosphere and belongs to the current body.
+        internal static bool CanAverageOrbit(Vessel vessel, double? currentUT = null)
+        {
+            if (vessel == null)
+                return false;
+
+            CelestialBody body = vessel.mainBody;
+            Orbit orbit = vessel.orbit;
+            if (vessel.situation != Vessel.Situations.ORBITING || orbit == null ||
+                body == null || !body.atmosphere || body.atmosphereDepth <= 0.0 ||
+                vessel.altitude < body.atmosphereDepth || orbit.PeA < body.atmosphereDepth ||
+                orbit.semiMajorAxis <= 0.0 || orbit.eccentricity < 0.0 || orbit.eccentricity >= 1.0)
+                return false;
+
+            // Detached solvers can leave obsolete patch data on background vessels.
+            if (vessel.PatchedConicsAttached && vessel.patchedConicSolver != null && orbit.activePatch &&
+                (orbit.patchEndTransition == Orbit.PatchTransitionType.ENCOUNTER ||
+                 orbit.patchEndTransition == Orbit.PatchTransitionType.ESCAPE))
+            {
+                double now = currentUT ?? Planetarium.GetUniversalTime();
+                if (orbit.StartUT <= now && now < orbit.EndUT)
+                {
+                    double nextPe = orbit.GetNextPeriapsisTime(now);
+                    if (!double.IsInfinity(nextPe) && orbit.EndUT < nextPe)
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
         internal static NaturalDecayRates EstimateNaturalDecayRates(
             CelestialBody body,
             Orbit orbit,
@@ -139,7 +172,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             double semiMajorAxis,
             double eccentricity,
             double vesselMassTons,
-            DecaySettings settings)
+            DecaySettings settings,
+            bool allowAtmosphericPass = false)
         {
             if (body == null || !body.atmosphere || semiMajorAxis <= 0.0 || eccentricity < 0.0 || eccentricity >= 1.0)
                 return new NaturalDecayRates();
@@ -152,7 +186,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             double periapsisAltitude = periapsisRadius - body.Radius;
             double maxAlt = atmDepth * Math.Max(settings.NaturalDecayAltitudeCutoff, 1.0);
             double maxRadius = body.Radius + maxAlt;
-            if (periapsisAltitude > maxAlt)
+            if (periapsisAltitude <= 0.0 || periapsisAltitude > maxAlt ||
+                (!allowAtmosphericPass && periapsisAltitude < atmDepth))
                 return new NaturalDecayRates();
 
             double mu = body.gravParameter;
@@ -213,9 +248,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     double eccentricAnomaly = nodes[i] * anomalyScale;
                     double cosE = Math.Cos(eccentricAnomaly);
                     double radius = semiMajorAxis * (1.0 - eccentricity * cosE);
-                    if (radius <= body.Radius)
-                        radius = body.Radius + 1.0;
-
                     double altitude = radius - body.Radius;
                     if (altitude > maxAlt)
                         continue;
@@ -266,10 +298,10 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             DecaySettings settings)
         {
             if (body == null || body.Radius <= 0.0 || semiMajorAxis <= 0.0 || eccentricity < 0.0 || eccentricity >= 1.0)
-                return 0.0;
+                return double.PositiveInfinity;
 
             double atmDepth = body.atmosphereDepth;
-            if (!body.atmosphere || atmDepth <= 0.0)
+            if (!body.atmosphere || atmDepth <= 0.0 || semiMajorAxis * (1.0 - eccentricity) < body.Radius + atmDepth)
                 return double.PositiveInfinity;
 
             double totalTime = 0.0;
@@ -287,7 +319,10 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 stepSettings.NaturalDecayMultiplier =
                     Math.Max(settings.NaturalDecayMultiplier, 0.0) +
                     Math.Max(extraDragMultiplier, 0.0);
-                NaturalDecayRates rates = EstimateNaturalDecayRates(body, a, e, vesselMassTons, stepSettings);
+                // Preserve the Ap forecast past first Pe contact only for estimates
+                // that started on a closed orbit above the atmosphere.
+                NaturalDecayRates rates = EstimateNaturalDecayRates(
+                    body, a, e, vesselMassTons, stepSettings, allowAtmosphericPass: useApoapsis);
                 double targetRate = useApoapsis ? rates.ApoapsisDaDt : rates.PeriapsisDaDt;
 
                 if (targetRate >= -1e-20)
@@ -322,7 +357,40 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return double.PositiveInfinity;
         }
 
-        internal static OrbitElements ApplyDecayToElements(
+        internal static OrbitElements ApplyDecayStep(
+            CelestialBody body,
+            double semiMajorAxis,
+            double eccentricity,
+            double deltaSma,
+            double deltaEccentricity,
+            bool stopAtAtmosphere)
+        {
+            OrbitElements next = ApplyDecayToElements(body, semiMajorAxis, eccentricity, deltaSma, deltaEccentricity);
+            double entryRadius = body.Radius + body.atmosphereDepth;
+            if (!stopAtAtmosphere || next.PeriapsisRadius >= entryRadius)
+                return next;
+
+            // One warp step can cross the entire atmosphere. Pe = a(1-e) is nonlinear,
+            // so bisect the step and keep the first crossing within a metre inside.
+            double before = 0.0;
+            double after = 1.0;
+            for (int i = 0; i < 40 && next.PeriapsisRadius < entryRadius - 1.0; i++)
+            {
+                double mid = (before + after) * 0.5;
+                OrbitElements trial = ApplyDecayToElements(
+                    body, semiMajorAxis, eccentricity, deltaSma * mid, deltaEccentricity * mid);
+                if (trial.PeriapsisRadius < entryRadius)
+                {
+                    after = mid;
+                    next = trial;
+                }
+                else
+                    before = mid;
+            }
+            return next;
+        }
+
+        private static OrbitElements ApplyDecayToElements(
             CelestialBody body,
             double semiMajorAxis,
             double eccentricity,

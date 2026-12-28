@@ -19,10 +19,10 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
             Orbit o = v.orbit;
             double atmDepth = v.mainBody.atmosphereDepth;
-            double altitude = v.altitude;
+            bool inAtmosphere = v.altitude < atmDepth;
 
             // Handle Atmospheric Entry (Loaded & Unloaded)
-            if (altitude < atmDepth)
+            if (inAtmosphere)
             {
                 if (v.loaded)
                 {
@@ -66,16 +66,19 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     pendingDestroyNextMessageTimes.Remove(v.id);
                     return;
                 }
+
+                // Keep drag on real background aerobraking passes. A ballistic impact
+                // still gets the countdown, but must not be reshaped into an ellipse.
+                if (o.PeA <= 0.0) return;
             }
             else
             {
                 if (pendingDestroyTimers.Remove(v.id))
                     pendingDestroyNextMessageTimes.Remove(v.id);
-            }
 
-            // Loaded non-orbiting craft: stock aero in atmosphere, skip Keplerian decay.
-            if (v.loaded && v.situation != Vessel.Situations.ORBITING)
-                return;
+                if (!AtmosphericDecayModel.CanAverageOrbit(v, currentUT))
+                    return;
+            }
 
             double maxAlt = atmDepth * naturalDecayAltitudeCutoff;
             if (o.PeA > maxAlt) return;
@@ -108,7 +111,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     break;
 
                 AtmosphericDecayModel.NaturalDecayRates rates = AtmosphericDecayModel.EstimateNaturalDecayRates(
-                    v.mainBody, currentSma, currentEcc, mass, decaySettings);
+                    v.mainBody, currentSma, currentEcc, mass, decaySettings, allowAtmosphericPass: inAtmosphere);
                 if (Math.Abs(rates.DaDt) <= 1e-12 && Math.Abs(rates.DeDt) <= 1e-12)
                     break;
 
@@ -122,18 +125,22 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 }
 
                 AtmosphericDecayModel.OrbitElements next =
-                    AtmosphericDecayModel.ApplyDecayToElements(
+                    AtmosphericDecayModel.ApplyDecayStep(
                         v.mainBody,
                         currentSma,
                         currentEcc,
                         rates.DaDt * stepDt,
-                        rates.DeDt * stepDt);
+                        rates.DeDt * stepDt,
+                        stopAtAtmosphere: !inAtmosphere);
                 if (Math.Abs(next.SemiMajorAxis - currentSma) < 1e-8 &&
                     Math.Abs(next.Eccentricity - currentEcc) < 1e-12)
                     break;
 
                 currentSma = next.SemiMajorAxis;
                 currentEcc = next.Eccentricity;
+                if (!inAtmosphere && next.PeriapsisRadius < v.mainBody.Radius + atmDepth)
+                    break;
+
                 remainingDt -= stepDt;
                 integrationSteps++;
             }
@@ -231,7 +238,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     semiMajorAxis,
                     eccentricity,
                     mass,
-                    unitSettings);
+                    unitSettings,
+                    allowAtmosphericPass: vessel.altitude < vessel.mainBody.atmosphereDepth);
 
             double baselineRate = Math.Abs(unitRates.DaDt);
             if (baselineRate <= 1e-12)
@@ -303,12 +311,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
         private double EstimateDecayTime(Vessel v, bool useApoapsis, double extraDragMultiplier)
         {
-            if (v == null || v.orbit == null || v.mainBody == null)
+            if (!AtmosphericDecayModel.CanAverageOrbit(v))
                 return double.PositiveInfinity;
-
-            double targetAltitude = useApoapsis ? v.orbit.ApA : v.orbit.PeA;
-            if (targetAltitude <= v.mainBody.atmosphereDepth)
-                return 0.0;
 
             double mass = v.GetTotalMass();
             if (mass <= 0.001) mass = 0.1;
@@ -350,22 +354,10 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return newTime;
         }
 
-        private string GetDecayTimeDisplay(Vessel v, bool useApoapsis, bool isStorming, bool isForced, double extraDragMultiplier, Dictionary<Guid, double> cache, Dictionary<Guid, float> timeCache)
+        private string GetDecayTimeDisplay(Vessel v, bool useApoapsis, bool canDecay, double extraDragMultiplier, Dictionary<Guid, double> cache, Dictionary<Guid, float> timeCache)
         {
-            if (!v.mainBody.atmosphere) return Localizer.Format("#SWAOD_NotAvailable");
-
-            double atmDepth = v.mainBody.atmosphereDepth;
-            double altitude = useApoapsis ? v.orbit.ApA : v.orbit.PeA;
-            if (altitude <= atmDepth) return Localizer.Format("#SWAOD_ReEntry");
-
-            double maxDecayAlt = atmDepth * naturalDecayAltitudeCutoff;
-
-            bool canDecay = isStorming || isForced;
-            if (!canDecay && naturalDecayEnabled)
-            {
-                if (v.orbit.PeA <= maxDecayAlt) canDecay = true;
-            }
-
+            if (v.mainBody.atmosphere && v.altitude < v.mainBody.atmosphereDepth)
+                return Localizer.Format("#SWAOD_ReEntry");
             if (!canDecay) return Localizer.Format("#SWAOD_NotAvailable");
 
             double timeSeconds = GetCachedDecayTime(v, useApoapsis, extraDragMultiplier, cache, timeCache);
