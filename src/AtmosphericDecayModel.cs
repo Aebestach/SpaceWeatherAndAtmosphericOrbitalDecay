@@ -175,6 +175,21 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             DecaySettings settings,
             bool allowAtmosphericPass = false)
         {
+            return EstimateDecayRates(
+                body, semiMajorAxis, eccentricity, vesselMassTons, settings, 0.0, out _, allowAtmosphericPass);
+        }
+
+        internal static NaturalDecayRates EstimateDecayRates(
+            CelestialBody body,
+            double semiMajorAxis,
+            double eccentricity,
+            double vesselMassTons,
+            DecaySettings settings,
+            double stormRate,
+            out double stormMultiplier,
+            bool allowAtmosphericPass = false)
+        {
+            stormMultiplier = 0.0;
             if (body == null || !body.atmosphere || semiMajorAxis <= 0.0 || eccentricity < 0.0 || eccentricity >= 1.0)
                 return new NaturalDecayRates();
 
@@ -194,13 +209,13 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (mu <= 0.0)
                 return new NaturalDecayRates();
 
+            double multiplier = Math.Max(settings.NaturalDecayMultiplier, 0.0);
+            if (multiplier <= 0.0 && stormRate == 0.0)
+                return new NaturalDecayRates();
+
             double massTons = Math.Max(vesselMassTons, 0.1);
             double massKg = massTons * 1000.0;
             double area = Math.Pow(massTons, 0.666) * 4.0;
-            double multiplier = Math.Max(settings.NaturalDecayMultiplier, 0.0);
-            if (multiplier <= 0.0)
-                return new NaturalDecayRates();
-
             double h = Math.Sqrt(Math.Max(0.0, mu * semiMajorAxis * (1.0 - eccentricity * eccentricity)));
             if (h <= 0.0)
                 return new NaturalDecayRates();
@@ -270,13 +285,26 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 }
             }
 
+            // Both drag terms use the same samples. Test the unit rate before
+            // scaling so a storm cannot amplify an effectively zero baseline.
+            double energyToDaDt = 2.0 * semiMajorAxis * semiMajorAxis / mu;
+            if (stormRate != 0.0 && energyRate < -1e-30)
+            {
+                double baselineRate = Math.Abs(energyToDaDt * energyRate);
+                if (baselineRate > 1e-12)
+                {
+                    stormMultiplier = Math.Abs(semiMajorAxis * stormRate) / baselineRate;
+                    multiplier += stormMultiplier;
+                }
+            }
+
             energyRate *= multiplier;
             angularMomentumRate *= multiplier;
 
             if (energyRate >= 0.0 || Math.Abs(energyRate) <= 1e-30)
                 return new NaturalDecayRates();
 
-            double daDt = (2.0 * semiMajorAxis * semiMajorAxis / mu) * energyRate;
+            double daDt = energyToDaDt * energyRate;
             double deDt = 0.0;
             if (eccentricity > 1e-6)
             {

@@ -60,12 +60,20 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
         internal static bool IsDebugModeEnabled => Instance?.debugMode ?? false;
 
+        private string cachedHotkey;
+        private KeyCode cachedKey;
+
         internal KeyCode ResolveHotkeyKey()
         {
-            if (string.IsNullOrEmpty(hotkeyKey) || string.Equals(hotkeyKey, "None", StringComparison.OrdinalIgnoreCase))
-                return KeyCode.None;
+            if (cachedHotkey == hotkeyKey)
+                return cachedKey;
 
-            return Enum.TryParse(hotkeyKey, true, out KeyCode parsed) ? parsed : KeyCode.Q;
+            cachedHotkey = hotkeyKey;
+            if (string.IsNullOrEmpty(hotkeyKey) || string.Equals(hotkeyKey, "None", StringComparison.OrdinalIgnoreCase))
+                cachedKey = KeyCode.None;
+            else if (!Enum.TryParse(hotkeyKey, true, out cachedKey))
+                cachedKey = KeyCode.Q;
+            return cachedKey;
         }
 
         internal bool IsHotkeyPressed()

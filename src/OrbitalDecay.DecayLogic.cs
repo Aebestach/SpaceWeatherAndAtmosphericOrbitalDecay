@@ -11,82 +11,84 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
     public partial class OrbitalDecay
     {
         // --- DECAY LOGIC ------------------------------------------------------------
-        private void ApplyNaturalDecay(Vessel v, double dt, double currentUT, bool stormActive)
+        // Always called on the actual frame of entry, never on a delayed orbit tick.
+        // Return true only for a surviving, unloaded aerobraking pass.
+        private bool HandleAtmosphericEntry(Vessel v, double dt, double currentUT)
         {
-            // Only applies if the body has an atmosphere
-            if (!v.mainBody.atmosphere) return;
-            if (!naturalDecayEnabled && !stormActive) return;
+            if (v.loaded)
+            {
+                if (!lowOrbitWarned.Contains(v.id))
+                {
+                    if (v.vesselType != VesselType.Debris)
+                    {
+                        ScreenMessages.PostScreenMessage(Localizer.Format("#SWAOD_Warning_EnteredAtm", v.vesselName), 5.0f, ScreenMessageStyle.UPPER_CENTER);
+                    }
+                    lowOrbitWarned.Add(v.id);
+                }
+                return false;
+            }
 
+            if (!pendingDestroyTimers.TryGetValue(v.id, out double timeLeft))
+            {
+                timeLeft = reentryDestroySeconds;
+                pendingDestroyNextMessageTimes[v.id] = currentUT;
+            }
+            timeLeft -= dt;
+            pendingDestroyTimers[v.id] = timeLeft;
+
+            if (pendingDestroyNextMessageTimes.TryGetValue(v.id, out double nextMsgTime) && currentUT >= nextMsgTime)
+            {
+                if (v.vesselType != VesselType.Debris)
+                {
+                    string msg = Localizer.Format("#SWAOD_Msg_ReEntry_Body", v.vesselName, FormatTime(reentryDestroySeconds)) + "  T-" + FormatTime(Math.Max(0.0, timeLeft)) + "/" + FormatTime(reentryDestroySeconds);
+                    ScreenMessages.PostScreenMessage(msg, 1.0f, ScreenMessageStyle.UPPER_CENTER);
+                }
+                pendingDestroyNextMessageTimes[v.id] = currentUT + 1.0;
+            }
+
+            if (timeLeft <= 0)
+            {
+                if (v.vesselType != VesselType.Debris)
+                    ScreenMessages.PostScreenMessage(Localizer.Format("#SWAOD_Msg_Destroyed_Body", v.vesselName), 10.0f, ScreenMessageStyle.UPPER_CENTER);
+                v.Die();
+                pendingDestroyTimers.Remove(v.id);
+                pendingDestroyNextMessageTimes.Remove(v.id);
+                return false;
+            }
+
+            // Keep drag on real background aerobraking passes. A ballistic impact
+            // still gets the countdown, but must not be reshaped into an ellipse.
+            return v.orbit.PeA > 0.0;
+        }
+
+        private double GetStormRate(Vessel vessel)
+        {
+            if (!stormDistanceScaling)
+                return stormDecayRate;
+
+            double distance = Math.Max(GetDistanceToSun(vessel), 1000.0);
+            return stormDecayRate * Math.Pow(AU / distance, 2);
+        }
+
+        private static bool BelowStepThreshold(double deltaSma, double deltaEcc)
+        {
+            return Math.Abs(deltaSma) < 1e-8 && Math.Abs(deltaEcc) < 1e-12;
+        }
+
+        private AtmosphericDecayModel.NaturalDecayRates ApplyNaturalDecay(
+            Vessel v, double dt, double currentUT, double mass,
+            bool stormActive, bool inAtmosphere, VesselSample batch = null)
+        {
             Orbit o = v.orbit;
             double atmDepth = v.mainBody.atmosphereDepth;
-            bool inAtmosphere = v.altitude < atmDepth;
-
-            // Handle Atmospheric Entry (Loaded & Unloaded)
-            if (inAtmosphere)
-            {
-                if (v.loaded)
-                {
-                    if (!lowOrbitWarned.Contains(v.id))
-                    {
-                        if (v.vesselType != VesselType.Debris)
-                        {
-                            ScreenMessages.PostScreenMessage(Localizer.Format("#SWAOD_Warning_EnteredAtm", v.vesselName), 5.0f, ScreenMessageStyle.UPPER_CENTER);
-                        }
-                        lowOrbitWarned.Add(v.id);
-                    }
-                    if (pendingDestroyTimers.Remove(v.id))
-                        pendingDestroyNextMessageTimes.Remove(v.id);
-                    return;
-                }
-                
-                if (!pendingDestroyTimers.TryGetValue(v.id, out double timeLeft))
-                {
-                    timeLeft = reentryDestroySeconds;
-                    pendingDestroyNextMessageTimes[v.id] = currentUT;
-                }
-                timeLeft -= dt;
-                pendingDestroyTimers[v.id] = timeLeft;
-
-                if (pendingDestroyNextMessageTimes.TryGetValue(v.id, out double nextMsgTime) && currentUT >= nextMsgTime)
-                {
-                    if (v.vesselType != VesselType.Debris)
-                    {
-                        string msg = Localizer.Format("#SWAOD_Msg_ReEntry_Body", v.vesselName, FormatTime(reentryDestroySeconds)) + "  T-" + FormatTime(Math.Max(0.0, timeLeft)) + "/" + FormatTime(reentryDestroySeconds);
-                        ScreenMessages.PostScreenMessage(msg, 1.0f, ScreenMessageStyle.UPPER_CENTER);
-                    }
-                    pendingDestroyNextMessageTimes[v.id] = currentUT + 1.0;
-                }
-                
-                if (timeLeft <= 0)
-                {
-                    if (v.vesselType != VesselType.Debris)
-                        ScreenMessages.PostScreenMessage(Localizer.Format("#SWAOD_Msg_Destroyed_Body", v.vesselName), 10.0f, ScreenMessageStyle.UPPER_CENTER);
-                    v.Die();
-                    pendingDestroyTimers.Remove(v.id);
-                    pendingDestroyNextMessageTimes.Remove(v.id);
-                    return;
-                }
-
-                // Keep drag on real background aerobraking passes. A ballistic impact
-                // still gets the countdown, but must not be reshaped into an ellipse.
-                if (o.PeA <= 0.0) return;
-            }
-            else
-            {
-                if (pendingDestroyTimers.Remove(v.id))
-                    pendingDestroyNextMessageTimes.Remove(v.id);
-
-                if (!AtmosphericDecayModel.CanAverageOrbit(v, currentUT))
-                    return;
-            }
-
-            double maxAlt = atmDepth * naturalDecayAltitudeCutoff;
-            if (o.PeA > maxAlt) return;
-
-            double mass = v.GetTotalMass();
-            if (mass <= 0.001) mass = 0.1;
-
-            AtmosphericDecayModel.DecaySettings baseDecaySettings = GetDecaySettings();
+            double stormRate = stormActive ? GetStormRate(v) : 0.0;
+            AtmosphericDecayModel.DecaySettings decaySettings = GetDecaySettings();
+            if (!naturalDecayEnabled)
+                decaySettings.NaturalDecayMultiplier = 0.0;
+            AtmosphericDecayModel.NaturalDecayRates rates = default;
+            // Sample a slow batch at the weighted mean of the original Euler
+            // step starts, including uneven frames. For a single step this is 0.
+            double offset = batch == null ? 0.0 : batch.WeightedTime / dt;
             double originalSma = o.semiMajorAxis;
             double currentSma = originalSma;
             double currentEcc = o.eccentricity;
@@ -99,19 +101,16 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
                 if (stepDt > 3600.0) stepDt = 3600.0;
 
-                AtmosphericDecayModel.DecaySettings decaySettings = baseDecaySettings;
-                decaySettings.NaturalDecayMultiplier = GetEffectiveDragMultiplier(
-                    v,
-                    currentSma,
-                    currentEcc,
-                    mass,
-                    baseDecaySettings,
-                    stormActive);
-                if (decaySettings.NaturalDecayMultiplier <= 0.0)
-                    break;
-
-                AtmosphericDecayModel.NaturalDecayRates rates = AtmosphericDecayModel.EstimateNaturalDecayRates(
-                    v.mainBody, currentSma, currentEcc, mass, decaySettings, allowAtmosphericPass: inAtmosphere);
+                double sampleSma = currentSma;
+                double sampleEcc = currentEcc;
+                if (batch != null && integrationSteps == 0)
+                {
+                    sampleSma += batch.Rates.DaDt * offset;
+                    sampleEcc = Math.Max(0.0, sampleEcc + batch.Rates.DeDt * offset);
+                }
+                rates = AtmosphericDecayModel.EstimateDecayRates(
+                    v.mainBody, sampleSma, sampleEcc, mass, decaySettings, stormRate,
+                    out _, allowAtmosphericPass: inAtmosphere);
                 if (Math.Abs(rates.DaDt) <= 1e-12 && Math.Abs(rates.DeDt) <= 1e-12)
                     break;
 
@@ -132,8 +131,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                         rates.DaDt * stepDt,
                         rates.DeDt * stepDt,
                         stopAtAtmosphere: !inAtmosphere);
-                if (Math.Abs(next.SemiMajorAxis - currentSma) < 1e-8 &&
-                    Math.Abs(next.Eccentricity - currentEcc) < 1e-12)
+                if (BelowStepThreshold(next.SemiMajorAxis - currentSma, next.Eccentricity - currentEcc))
                     break;
 
                 currentSma = next.SemiMajorAxis;
@@ -156,105 +154,45 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             }
 
             double deltaSMA = currentSma - originalSma;
-            if (Math.Abs(deltaSMA) < 1e-10 && Math.Abs(currentEcc - o.eccentricity) < 1e-12) return;
+            if (Math.Abs(deltaSMA) < 1e-10 && Math.Abs(currentEcc - o.eccentricity) < 1e-12)
+                return rates;
 
             if (v.loaded && !v.packed)
-            {
-                double decayRatio = currentSma / originalSma;
-                ApplyDecayToVessel(v, o, deltaSMA, decayRatio, currentUT);
-            }
+                ApplyDecayToVessel(v, o, deltaSMA);
             else
             {
-                ModifyOrbitToElements(o, currentSma, currentEcc, currentUT);
+                double anomaly = o.meanAnomaly;
+                if (batch != null)
+                {
+                    // KSP propagated the whole interval with the old mean motion.
+                    // Include the accumulated phase change and any time between
+                    // the last physics tick and a save or load callback.
+                    double lead = offset + Math.Max(0.0, currentUT - batch.LastUT - dt);
+                    anomaly = o.getMeanAnomalyAtUT(currentUT)
+                        + (o.GetMeanMotion(currentSma) - o.GetMeanMotion(originalSma)) * lead;
+                }
+                ModifyOrbitToElements(o, currentSma, currentEcc, currentUT, anomaly);
             }
+            return rates;
         }
 
-        private void ApplyDecayToVessel(Vessel v, Orbit o, double deltaSMA, double eccFactor, double currentUT)
+        private static void ApplyDecayToVessel(Vessel v, Orbit o, double deltaSMA)
         {
             if (Math.Abs(deltaSMA) < 1e-10) return;
 
-            if (v.loaded && !v.packed)
+            double a = o.semiMajorAxis;
+            double r = v.altitude + v.mainBody.Radius;
+            double mu = v.mainBody.gravParameter;
+            double speed = Math.Sqrt(Math.Max(0, mu * (2.0 / r - 1.0 / a)));
+            if (speed > 1e-6)
             {
-                double a = o.semiMajorAxis;
-                double r = v.altitude + v.mainBody.Radius;
-                double mu = v.mainBody.gravParameter;
-                double vSq = mu * (2.0 / r - 1.0 / a);
-                double speed = Math.Sqrt(Math.Max(0, vSq));
-
-                if (speed > 1e-6)
+                Vector3d velocity = v.obt_velocity;
+                if (velocity.sqrMagnitude > 1e-10)
                 {
-                    Vector3d velVec = v.obt_velocity;
-                    if (velVec.sqrMagnitude > 1e-10)
-                    {
-                        double dv = (mu / (2.0 * a * a * speed)) * deltaSMA;
-                        Vector3d dvVec = velVec.normalized * dv;
-                        v.ChangeWorldVelocity(dvVec);
-                    }
+                    double dv = (mu / (2.0 * a * a * speed)) * deltaSMA;
+                    v.ChangeWorldVelocity(velocity.normalized * dv);
                 }
-                return;
             }
-
-            double smaFactor = 1.0 + (deltaSMA / o.semiMajorAxis);
-            ModifyOrbit(o, smaFactor, eccFactor, currentUT);
-        }
-
-        private double GetEffectiveDragMultiplier(
-            Vessel vessel,
-            double semiMajorAxis,
-            double eccentricity,
-            double mass,
-            AtmosphericDecayModel.DecaySettings baseSettings,
-            bool stormActive)
-        {
-            double multiplier = naturalDecayEnabled
-                ? Math.Max(baseSettings.NaturalDecayMultiplier, 0.0)
-                : 0.0;
-
-            return multiplier + GetStormDragMultiplier(
-                vessel,
-                semiMajorAxis,
-                eccentricity,
-                mass,
-                baseSettings,
-                stormActive);
-        }
-
-        private double GetStormDragMultiplier(
-            Vessel vessel,
-            double semiMajorAxis,
-            double eccentricity,
-            double mass,
-            AtmosphericDecayModel.DecaySettings baseSettings,
-            bool stormActive)
-        {
-            if (!stormActive || vessel == null || vessel.mainBody == null || !vessel.mainBody.atmosphere)
-                return 0.0;
-
-            AtmosphericDecayModel.DecaySettings unitSettings = baseSettings;
-            unitSettings.NaturalDecayMultiplier = 1.0;
-            AtmosphericDecayModel.NaturalDecayRates unitRates =
-                AtmosphericDecayModel.EstimateNaturalDecayRates(
-                    vessel.mainBody,
-                    semiMajorAxis,
-                    eccentricity,
-                    mass,
-                    unitSettings,
-                    allowAtmosphericPass: vessel.altitude < vessel.mainBody.atmosphereDepth);
-
-            double baselineRate = Math.Abs(unitRates.DaDt);
-            if (baselineRate <= 1e-12)
-                return 0.0;
-
-            double distanceFactor = 1.0;
-            if (stormDistanceScaling)
-            {
-                double dist = Math.Max(GetDistanceToSun(vessel), 1000.0);
-                distanceFactor = Math.Pow(AU / dist, 2);
-            }
-
-            double effectiveStormRate = stormDecayRate * distanceFactor;
-            double equivalentStormDaDt = Math.Abs(semiMajorAxis * effectiveStormRate);
-            return equivalentStormDaDt / baselineRate;
         }
 
         private double GetExosphericDensity(CelestialBody body, double altitude)
@@ -262,40 +200,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return AtmosphericDecayModel.GetDensity(body, altitude, GetDecaySettings());
         }
 
-        private void ModifyOrbit(Orbit o, double smaFactor, double eccFactor, double currentUT)
+        private void ModifyOrbitToElements(Orbit o, double newA, double newE, double currentUT, double currentMeanAnomaly)
         {
-            double currentMeanAnomaly = o.meanAnomaly;
-
-            double oldA = o.semiMajorAxis;
-            double oldE = o.eccentricity;
-            double oldRp = oldA * (1.0 - oldE);
-
-            double newA = oldA * smaFactor;
-            double newE = oldE * eccFactor;
-
-            if (oldE >= 0.0 && oldE < 1.0 && newA > 0.0)
-            {
-                double minE = 1.0 - (oldRp / newA);
-                if (minE > newE) newE = minE;
-            }
-
-            if (newE < 0.0) newE = 0.0;
-            if (oldE < 1.0 && newE >= 1.0) newE = 0.999999;
-
-            o.semiMajorAxis = newA;
-            o.eccentricity = newE;
-
-            o.epoch = currentUT;
-            o.meanAnomalyAtEpoch = currentMeanAnomaly;
-
-            o.Init();
-            o.UpdateFromUT(currentUT);
-        }
-
-        private void ModifyOrbitToElements(Orbit o, double newA, double newE, double currentUT)
-        {
-            double currentMeanAnomaly = o.meanAnomaly;
-
             if (newE < 0.0) newE = 0.0;
             if (newE >= 1.0) newE = 0.999999;
 
@@ -314,8 +220,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (!AtmosphericDecayModel.CanAverageOrbit(v))
                 return double.PositiveInfinity;
 
-            double mass = v.GetTotalMass();
-            if (mass <= 0.001) mass = 0.1;
+            double mass = GetVesselMass(v);
             AtmosphericDecayModel.DecaySettings decaySettings = GetDecaySettings();
             if (!naturalDecayEnabled)
                 decaySettings.NaturalDecayMultiplier = 0.0;
@@ -328,42 +233,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 extraDragMultiplier,
                 useApoapsis,
                 decaySettings);
-        }
-
-        private double GetCachedDecayTime(Vessel v, bool useApoapsis, double extraDragMultiplier, Dictionary<Guid, double> cache, Dictionary<Guid, float> timeCache)
-        {
-            float currentTime = Time.realtimeSinceStartup;
-
-            // Check cache validity
-            if (cache.TryGetValue(v.id, out double cachedTime))
-            {
-                if (timeCache.TryGetValue(v.id, out float lastTime))
-                {
-                    if (currentTime - lastTime < CACHE_INTERVAL)
-                    {
-                        return cachedTime;
-                    }
-                }
-            }
-
-            double newTime = EstimateDecayTime(v, useApoapsis, extraDragMultiplier);
-
-            cache[v.id] = newTime;
-            timeCache[v.id] = currentTime;
-
-            return newTime;
-        }
-
-        private string GetDecayTimeDisplay(Vessel v, bool useApoapsis, bool canDecay, double extraDragMultiplier, Dictionary<Guid, double> cache, Dictionary<Guid, float> timeCache)
-        {
-            if (v.mainBody.atmosphere && v.altitude < v.mainBody.atmosphereDepth)
-                return Localizer.Format("#SWAOD_ReEntry");
-            if (!canDecay) return Localizer.Format("#SWAOD_NotAvailable");
-
-            double timeSeconds = GetCachedDecayTime(v, useApoapsis, extraDragMultiplier, cache, timeCache);
-            if (double.IsInfinity(timeSeconds) || double.IsNaN(timeSeconds))
-                return Localizer.Format("#SWAOD_NotAvailable");
-            return FormatTime(timeSeconds);
         }
     }
 }
