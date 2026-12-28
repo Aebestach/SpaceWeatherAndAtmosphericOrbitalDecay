@@ -129,6 +129,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
             SwaodParameters general = SwaodParameters.Instance;
             general?.ApplyAutoUiScale();
+            confirmSaveDefaults = false;
             if (general?.debugMode != true)
                 debugForceStorm = false;
 
@@ -186,6 +187,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             if (parameters != null && parameters.IsHotkeyPressed())
             {
                 showGui = !showGui;
+                confirmSaveDefaults = false;
                 uiCacheDirty = true;
                 uiLastRefreshTime = -1f;
             }

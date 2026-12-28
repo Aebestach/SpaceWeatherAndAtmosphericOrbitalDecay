@@ -11,6 +11,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
     /// </summary>
     public partial class OrbitalDecay
     {
+        private bool confirmSaveDefaults;
+
         private struct VesselDisplayState
         {
             public Vessel Vessel;
@@ -150,6 +152,27 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             return UIScale.ClampToGuiScreen(rect);
         }
 
+        private void DrawSaveDefaults(float rowHeight)
+        {
+            if (!confirmSaveDefaults)
+            {
+                confirmSaveDefaults = GUILayout.Button(Localizer.Format("#SWAOD_SaveDefaults"), _cachedButton, GUILayout.Height(rowHeight));
+                return;
+            }
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(Localizer.Format("#SWAOD_ConfirmDefaults"), _cachedButton, GUILayout.Height(rowHeight)))
+            {
+                confirmSaveDefaults = false;
+                bool saved = GameplayDefaults.SaveForNewGames(SwaodGameplayParameters.Instance);
+                string message = saved ? "#SWAOD_DefaultsSaved" : "#SWAOD_DefaultsSaveFailed";
+                ScreenMessages.PostScreenMessage(Localizer.Format(message), 6f, ScreenMessageStyle.UPPER_CENTER);
+            }
+            if (GUILayout.Button(Localizer.Format("#SWAOD_CancelDefaults"), _cachedButton, GUILayout.Height(rowHeight)))
+                confirmSaveDefaults = false;
+            GUILayout.EndHorizontal();
+        }
+
         private void DrawWindow(int windowID)
         {
             GUILayout.BeginVertical();
@@ -204,6 +227,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 if (GUILayout.Button(showSettings ? Localizer.Format("#SWAOD_HideConfig") : Localizer.Format("#SWAOD_ShowConfig"), _cachedButton, GUILayout.Width(showConfigWidth), GUILayout.Height(rowH)))
                 {
                     showSettings = !showSettings;
+                    confirmSaveDefaults = false;
                     if (!showSettings)
                         windowRect.height = 0;
                 }
@@ -212,6 +236,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 if (showSettings)
                 {
                     GUILayout.BeginVertical(_cachedBoxStyle);
+                    DrawSaveDefaults(rowH);
                     if (GUILayout.Button(Localizer.Format("#SWAOD_DumpLogs"), _cachedButton, GUILayout.Height(rowH)))
                         DumpAtmosphereLogs();
 

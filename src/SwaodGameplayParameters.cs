@@ -1,17 +1,17 @@
-using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.Reflection;
 using KSP.Localization;
-using UnityEngine;
 
 namespace SpaceWeatherAndAtmosphericOrbitalDecay
 {
     /// <summary>
-    /// Decay gameplay settings migrated from Settings.cfg.
+    /// Per-save decay settings. KSP constructs this node before applying saved fields.
     /// </summary>
     public class SwaodGameplayParameters : GameParameters.CustomParameterNode
     {
+        public SwaodGameplayParameters()
+        {
+            GameplayDefaults.Apply(this);
+        }
+
         public override string Title => Localizer.Format("#LOC_SWAOD_ParamGameplayTitle");
         public override GameParameters.GameMode GameMode => GameParameters.GameMode.ANY;
         public override string Section => Localizer.Format("#LOC_SWAOD_ParamSection");
@@ -164,39 +164,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             warningsEnabled = warningEnabled;
             warnThreshold = warningThreshold;
             destroySeconds = reentryDestroySeconds > 0f ? reentryDestroySeconds : 60f;
-        }
-
-        public override void OnLoad(ConfigNode node)
-        {
-            base.OnLoad(node);
-
-            if (!node.HasValue("stormDecayRate"))
-                TryMigrateFromLegacyCfg();
-        }
-
-        private void TryMigrateFromLegacyCfg()
-        {
-            ConfigNode[] nodes = GameDatabase.Instance?.GetConfigNodes("ORBITAL_DECAY");
-            if (nodes == null || nodes.Length == 0)
-                return;
-
-            ConfigNode cfg = nodes[0];
-            cfg.TryGetValue("stormDecayRate", ref stormDecayRate);
-            cfg.TryGetValue("stormDistanceScaling", ref stormDistanceScaling);
-            cfg.TryGetValue("naturalDecayEnabled", ref naturalDecayEnabled);
-            cfg.TryGetValue("naturalDecayMultiplier", ref naturalDecayMultiplier);
-            cfg.TryGetValue("naturalDecayAltitudeCutoff", ref naturalDecayAltitudeCutoff);
-            cfg.TryGetValue("exosphereFitStart", ref exosphereFitStart);
-            cfg.TryGetValue("exosphereFitEnd", ref exosphereFitEnd);
-            cfg.TryGetValue("exosphereScaleHeightMin", ref exosphereScaleHeightMin);
-            cfg.TryGetValue("exosphereScaleHeightMax", ref exosphereScaleHeightMax);
-            cfg.TryGetValue("exosphereFitSamples", ref exosphereFitSamples);
-            cfg.TryGetValue("orbitAverageSamples", ref orbitAverageSamples);
-            cfg.TryGetValue("warningEnabled", ref warningEnabled);
-            cfg.TryGetValue("warningThreshold", ref warningThreshold);
-            cfg.TryGetValue("reentryDestroySeconds", ref reentryDestroySeconds);
-            if (reentryDestroySeconds <= 0f)
-                reentryDestroySeconds = 60f;
         }
     }
 }
