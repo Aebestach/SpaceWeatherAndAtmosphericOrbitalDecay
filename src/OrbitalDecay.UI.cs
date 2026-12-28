@@ -250,7 +250,12 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     }
 
                     GUILayout.Space(5);
-                    debugForceStorm = GUILayout.Toggle(debugForceStorm, Localizer.Format("#SWAOD_ForceStorm"), _cachedButton, GUILayout.Height(rowH));
+                    bool forceStorm = GUILayout.Toggle(debugForceStorm, Localizer.Format("#SWAOD_ForceStorm"), _cachedButton, GUILayout.Height(rowH));
+                    if (forceStorm != debugForceStorm)
+                    {
+                        debugForceStorm = forceStorm;
+                        InvalidateDecayPredictions();
+                    }
                     GUILayout.EndVertical();
                 }
             }
@@ -364,6 +369,7 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                     {
                         if (newDisabled) vesselDecayDisabled.Add(v.id);
                         else vesselDecayDisabled.Remove(v.id);
+                        uiCacheDirty = true;
                     }
                 }
                 GUILayout.EndHorizontal();

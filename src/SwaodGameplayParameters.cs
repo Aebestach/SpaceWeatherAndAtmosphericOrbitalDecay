@@ -131,17 +131,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             displayFormat = "N0")]
         public float reentryDestroySeconds = 60f;
 
-        private static SwaodGameplayParameters instance;
-
-        public static SwaodGameplayParameters Instance
-        {
-            get
-            {
-                if (instance == null && HighLogic.CurrentGame != null)
-                    instance = HighLogic.CurrentGame.Parameters.CustomParams<SwaodGameplayParameters>();
-                return instance;
-            }
-        }
+        public static SwaodGameplayParameters Instance =>
+            HighLogic.CurrentGame?.Parameters?.CustomParams<SwaodGameplayParameters>();
 
         internal void ApplyTo(
             ref double stormRate,
@@ -178,7 +169,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
         public override void OnLoad(ConfigNode node)
         {
             base.OnLoad(node);
-            instance = null;
 
             if (!node.HasValue("stormDecayRate"))
                 TryMigrateFromLegacyCfg();

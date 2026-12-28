@@ -101,10 +101,23 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
         void Start()
         {
-            SwaodParameters.Instance?.ApplyAutoUiScale();
             if (TryGetUniversalTime(out double startUt))
                 lastUT = startUt;
             KerbalismIntegration.Initialize();
+            GameEvents.OnDifficultySettingsDismiss.Add(OnDifficultySettingsDismiss);
+            GameEvents.OnGameSettingsApplied.Add(SyncSettingsFromParameters);
+            SyncSettingsFromParameters();
+        }
+
+        void OnDestroy()
+        {
+            GameEvents.OnDifficultySettingsDismiss.Remove(OnDifficultySettingsDismiss);
+            GameEvents.OnGameSettingsApplied.Remove(SyncSettingsFromParameters);
+        }
+
+        private void OnDifficultySettingsDismiss(DifficultyOptionsMenu menu, bool committed)
+        {
+            // KSP also replaces Game.Parameters when restoring the backup on Cancel.
             SyncSettingsFromParameters();
         }
 
@@ -113,6 +126,11 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             SwaodGameplayParameters parameters = SwaodGameplayParameters.Instance;
             if (parameters == null)
                 return;
+
+            SwaodParameters general = SwaodParameters.Instance;
+            general?.ApplyAutoUiScale();
+            if (general?.debugMode != true)
+                debugForceStorm = false;
 
             parameters.ApplyTo(
                 ref stormDecayRate,
@@ -130,7 +148,19 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
                 ref warningThreshold,
                 ref reentryDestroySeconds);
 
-            Debug.Log($"[KerbalismOrbitalDecay] Settings Loaded: StormRate={stormDecayRate}, NatEnabled={naturalDecayEnabled}, Warn={warningEnabled}");
+            InvalidateDecayPredictions();
+            Debug.Log($"[KerbalismOrbitalDecay] Settings Loaded: StormRate={stormDecayRate}, " +
+                $"NatEnabled={naturalDecayEnabled}, Multiplier={naturalDecayMultiplier}, " +
+                $"AltitudeCutoff={naturalDecayAltitudeCutoff}, Warn={warningEnabled}");
+        }
+
+        private void InvalidateDecayPredictions()
+        {
+            cachedDecayTimesPe.Clear();
+            lastDecayCalcTimePe.Clear();
+            cachedDecayTimesAp.Clear();
+            lastDecayCalcTimeAp.Clear();
+            uiCacheDirty = true;
         }
 
         void Update()
@@ -162,25 +192,25 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
 
             if (!TryGetUniversalTime(out double currentUT))
                 return;
-            if (lastUT <= 0d)
-            {
-                lastUT = currentUT;
-                return;
-            }
-            double dt = currentUT - lastUT;
+            double dt = lastUT > 0d ? currentUT - lastUT : 0d;
             lastUT = currentUT;
 
-            // If time is paused or moving backwards, do nothing
-            if (dt <= 0) return;
+            // Settings may change while the game is paused. Refresh the UI without advancing orbits.
+            if (dt <= 0)
+            {
+                if (showGui && uiCacheDirty)
+                    RefreshUiCache(false);
+                return;
+            }
 
             // Iterate over all vessels in the game
+            bool forceStorm = debugForceStorm && parameters?.debugMode == true;
             for (int i = FlightGlobals.Vessels.Count - 1; i >= 0; i--)
             {
                 Vessel v = FlightGlobals.Vessels[i];
                 if (!IsValidVessel(v)) continue;
 
-                bool stormActive = KerbalismIntegration.IsStormInProgress(v) ||
-                    (SwaodParameters.IsDebugModeEnabled && debugForceStorm);
+                bool stormActive = KerbalismIntegration.IsStormInProgress(v) || forceStorm;
                 if ((naturalDecayEnabled || stormActive) && !vesselDecayDisabled.Contains(v.id))
                 {
                     ApplyNaturalDecay(v, dt, currentUT, stormActive);

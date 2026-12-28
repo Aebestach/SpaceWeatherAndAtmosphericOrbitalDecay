@@ -55,17 +55,8 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             toolTip = "#LOC_SWAOD_ParamHotkeyShift_tip")]
         public bool hotkeyShift = false;
 
-        private static SwaodParameters instance;
-
-        public static SwaodParameters Instance
-        {
-            get
-            {
-                if (instance == null && HighLogic.CurrentGame != null)
-                    instance = HighLogic.CurrentGame.Parameters.CustomParams<SwaodParameters>();
-                return instance;
-            }
-        }
+        public static SwaodParameters Instance =>
+            HighLogic.CurrentGame?.Parameters?.CustomParams<SwaodParameters>();
 
         internal static bool IsDebugModeEnabled => Instance?.debugMode ?? false;
 
@@ -96,7 +87,6 @@ namespace SpaceWeatherAndAtmosphericOrbitalDecay
             bool hadAutoFlag = node != null && node.HasValue("uiScaleAuto");
             bool hadUiScale = node != null && node.HasValue("uiScalePercent");
             base.OnLoad(node);
-            instance = null;
 
             if (!hadAutoFlag)
             {
